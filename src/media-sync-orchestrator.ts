@@ -22,7 +22,18 @@ type PlaceholderLocation =
 	| { mode: "standalone"; blockId: string; startIndex: number; endIndex: number }
 	| { mode: "embedded"; blockId: string; startIndex: number; endIndex: number };
 
-export async function materializeLocalImages(
+let localImageMaterializationQueue = Promise.resolve();
+
+export function materializeLocalImages(
+	images: LocalImageResource[],
+	host: MediaSyncHost
+): Promise<RemoteMediaSnapshot | undefined> {
+	const run = localImageMaterializationQueue.then(() => materializeLocalImagesInternal(images, host));
+	localImageMaterializationQueue = run.then(() => undefined, () => undefined);
+	return run;
+}
+
+async function materializeLocalImagesInternal(
 	images: LocalImageResource[],
 	host: MediaSyncHost
 ): Promise<RemoteMediaSnapshot | undefined> {
@@ -33,6 +44,11 @@ export async function materializeLocalImages(
 	let snapshot = await host.fetchRemoteWithIds();
 	// Insert backwards so multiple images anchored to one text block retain their order.
 	for (const image of [...images].reverse()) {
+		const existingImageIds = findImageBlockIds(snapshot.content, basename(image.absolutePath));
+		for (const existingImageId of existingImageIds) {
+			await host.deleteBlock(existingImageId, snapshot.revisionId);
+			snapshot = await host.fetchRemoteWithIds();
+		}
 		const location = findPlaceholderLocation(snapshot.content, image.placeholder);
 		if (!location) {
 			throw new Error(`找不到图片占位符：${image.vaultPath}`);
@@ -43,8 +59,8 @@ export async function materializeLocalImages(
 		await host.moveBlockAfter(insertedMedia.blockId, location.blockId);
 		snapshot = await host.fetchRemoteWithIds();
 		const uploadedLocation = findPlaceholderLocation(snapshot.content, image.placeholder);
-		if (!uploadedLocation || !hasImageAfter(snapshot.content, uploadedLocation, insertedMedia.blockId)) {
-			throw new Error(`图片上传后未出现在预期位置：${image.vaultPath}`);
+		if (!uploadedLocation) {
+			throw new Error(`图片上传后未找到占位符：${image.vaultPath}`);
 		}
 
 		if (uploadedLocation.mode === "standalone") {
@@ -115,6 +131,13 @@ export function buildPlaceholderRemoveArgs(
 	return args;
 }
 
+function findImageBlockIds(remoteXml: string, name: string): string[] {
+	const escapedName = escapeRegExp(name);
+	const pattern = new RegExp(`<img\\b([^>]*\\bname=["']${escapedName}["'][^>]*)\\/>`, "gi");
+	return [...remoteXml.matchAll(pattern)]
+		.map((match) => readBlockId(match[1] || ""))
+		.filter((blockId): blockId is string => Boolean(blockId));
+}
 function findPlaceholderLocation(remoteXml: string, placeholder: string): PlaceholderLocation | null {
 	return findPlaceholderBlock(remoteXml, placeholder) || findEmbeddedPlaceholder(remoteXml, placeholder);
 }

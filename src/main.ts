@@ -3195,12 +3195,25 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		const result = this.parseLarkCommandResult(stdout);
 
 		if (!result.ok) {
+			if (this.isNoopDocumentUpdate(result)) {
+				return { ...result, ok: true };
+			}
 			throw new Error(this.formatLarkError(result));
 		}
 
 		return result;
 	}
 
+	private isNoopDocumentUpdate(result: LarkCommandResult): boolean {
+		const document = result.data?.document as (Record<string, unknown> | undefined);
+		const warnings = Array.isArray(document?.warnings) ? document.warnings : [];
+		return document?.result === "failed"
+			&& warnings.some((warning: unknown) => {
+				const item = warning as Record<string, unknown>;
+				return String(item.degrade_code) === "1011"
+					|| String(item.msg || item.message || "").includes("Instruction produced no document changes");
+			});
+	}
 	private async ensureSupportedLarkCliVersion(executable: string, env: NodeJS.ProcessEnv): Promise<void> {
 		if (this.checkedLarkCliVersionExecutable === executable) {
 			return;
