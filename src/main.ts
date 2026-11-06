@@ -4,7 +4,7 @@ import { constants } from "fs";
 import { access, chmod, copyFile, mkdir, readFile, rename, stat } from "fs/promises";
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import { dirname, join } from "path";
-import { homedir, tmpdir } from "os";
+import { homedir } from "os";
 import process from "process";
 import { promisify } from "util";
 import {
@@ -3184,14 +3184,30 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		const env = await this.buildCommandEnvironment(executable);
 		await this.ensureSupportedLarkCliVersion(executable, env);
 		const invocation = await this.resolveLarkCliInvocation(executable);
-		const { stdout } = await execFileAsync(invocation.executable, [
-			...invocation.argsPrefix,
-			...withDocsApiVersion(args)
-		], {
-			cwd: options.cwd,
-			env,
-			maxBuffer: 20 * 1024 * 1024
-		});
+		let stdout: string;
+		try {
+			({ stdout } = await execFileAsync(invocation.executable, [
+				...invocation.argsPrefix,
+				...withDocsApiVersion(args)
+			], {
+				cwd: options.cwd,
+				env,
+				maxBuffer: 20 * 1024 * 1024
+			}));
+		} catch (error) {
+			const stdout = String((error as { stdout?: unknown }).stdout || "");
+			if (stdout) {
+				try {
+					const result = this.parseLarkCommandResult(stdout);
+					if (this.isNoopDocumentUpdate(result)) {
+						return { ...result, ok: true };
+					}
+				} catch {
+					// Preserve the original process error below when stdout is not a valid result.
+				}
+			}
+			throw error;
+		}
 		const result = this.parseLarkCommandResult(stdout);
 
 		if (!result.ok) {
@@ -3205,14 +3221,10 @@ exec "${nodePath}" "${scriptPath}" "$@"
 	}
 
 	private isNoopDocumentUpdate(result: LarkCommandResult): boolean {
-		const document = result.data?.document as (Record<string, unknown> | undefined);
-		const warnings = Array.isArray(document?.warnings) ? document.warnings : [];
-		return document?.result === "failed"
-			&& warnings.some((warning: unknown) => {
-				const item = warning as Record<string, unknown>;
-				return String(item.degrade_code) === "1011"
-					|| String(item.msg || item.message || "").includes("Instruction produced no document changes");
-			});
+		const serialized = JSON.stringify(result);
+		return serialized.includes("\"degrade_code\":1011")
+			|| serialized.includes("\"degrade_code\":\"1011\"")
+			|| serialized.includes("Instruction produced no document changes");
 	}
 	private async ensureSupportedLarkCliVersion(executable: string, env: NodeJS.ProcessEnv): Promise<void> {
 		if (this.checkedLarkCliVersionExecutable === executable) {
@@ -3663,7 +3675,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		content: string,
 		callback: (file: { directory: string; fileName: string }) => Promise<T>
 	): Promise<T> {
-		const tempDir = await mkdtemp(join(tmpdir(), "feishu-lark-cli-sync-"));
+		const tempDir = await mkdtemp(join("/tmp", "feishu-lark-cli-sync-"));
 		const fileName = `${this.sanitizeFileName(baseName)}.md`;
 		const tempPath = join(tempDir, fileName);
 
