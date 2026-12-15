@@ -558,7 +558,13 @@ function createFolderRecoveryPlugin() {
 const recoveryRoot = { token: "root", kind: "wiki" };
 const healthyFolder = createFolderRecoveryPlugin();
 const healthyKey = healthyFolder.plugin.getFolderBindingKey(recoveryRoot, "Requirement");
-healthyFolder.plugin.settings.folderBindings[healthyKey] = { token: "healthy", containerKind: "wiki" };
+healthyFolder.plugin.settings.folderBindings = {
+	[`https://example.feishu.cn/wiki/root${healthyKey}`]: { token: "healthy", containerKind: "wiki" },
+	[`https://example.feishu.cn/wiki/another-default${healthyKey}`]: { token: "healthy", containerKind: "wiki" },
+	[`https://example.feishu.cn/wiki/root|wiki|other-root|Requirement`]: { token: "unrelated", containerKind: "wiki" }
+};
+healthyFolder.plugin.settings.targetTokenOrUrl = "https://example.feishu.cn/wiki/changed-default";
+assert.equal(healthyFolder.plugin.getFolderBindingKey(recoveryRoot, "Requirement"), healthyKey);
 const healthyRequests = [];
 healthyFolder.plugin.runLarkCli = async (args) => {
 	healthyRequests.push(args);
@@ -570,6 +576,11 @@ assert.deepEqual(await healthyFolder.plugin.ensureRemoteFolderPath(recoveryRoot,
 assert.deepEqual(healthyRequests, [["wiki", "+node-get", "--as", "user", "--node-token", "healthy", "--json"]]);
 assert.equal(healthyFolder.saves.length, 0);
 
+healthyFolder.plugin.settings.folderBindings[healthyKey] = { token: "duplicate", containerKind: "wiki" };
+await assert.rejects(healthyFolder.plugin.ensureRemoteFolderPath(recoveryRoot, "Requirement"), /多个飞书绑定/);
+assert.equal(healthyRequests.length, 1);
+assert.equal(healthyFolder.saves.length, 0);
+
 const deletedFolder = createFolderRecoveryPlugin();
 const deletedKey = deletedFolder.plugin.getFolderBindingKey(recoveryRoot, "Requirement");
 const otherRootKey = deletedFolder.plugin.getFolderBindingKey({ token: "other-root", kind: "wiki" }, "Requirement");
@@ -577,6 +588,7 @@ deletedFolder.plugin.settings.folderBindings = {
 	[deletedKey]: { token: "deleted", containerKind: "wiki" },
 	[`${deletedKey}/design`]: { token: "deleted-child", containerKind: "wiki" },
 	[`${deletedKey}/unused`]: { token: "deleted-unused", containerKind: "wiki" },
+	[`legacy-default${deletedKey}/unused`]: { token: "deleted-legacy-child", containerKind: "wiki" },
 	[`${deletedKey}-other`]: { token: "sibling", containerKind: "wiki" },
 	[otherRootKey]: { token: "other-root-folder", containerKind: "wiki" }
 };
@@ -598,6 +610,7 @@ assert.deepEqual(deletedRequests.map((args) => [args[1], args[args.length - 1]])
 assert.equal(deletedFolder.plugin.settings.folderBindings[deletedKey].token, "new-Requirement");
 assert.equal(deletedFolder.plugin.settings.folderBindings[`${deletedKey}/design`].token, "new-design");
 assert.equal(deletedFolder.plugin.settings.folderBindings[`${deletedKey}/unused`], undefined);
+assert.equal(deletedFolder.plugin.settings.folderBindings[`legacy-default${deletedKey}/unused`], undefined);
 assert.equal(deletedFolder.plugin.settings.folderBindings[`${deletedKey}-other`].token, "sibling");
 assert.equal(deletedFolder.plugin.settings.folderBindings[otherRootKey].token, "other-root-folder");
 assert.equal(deletedFolder.saves.length, 3);

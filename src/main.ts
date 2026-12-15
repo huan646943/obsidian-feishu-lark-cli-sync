@@ -373,6 +373,7 @@ const MESSAGES = {
 		noticeAutoSyncConfirmationTimedOut: "内容已提交，但远端状态确认超时：{path}\n请稍后检查飞书文档。",
 		errorNoDocumentToken: "lark-cli 没有返回文档 token 或 URL。",
 		errorInvalidDefaultTarget: "默认上传位置无效或当前飞书账号无权访问。\n请检查插件设置中的“默认上传位置”：{target}\n底层原因：{detail}",
+		errorConflictingFolderBindings: "目录“{path}”存在多个飞书绑定。请确认目标目录并清理冲突的绑定后重试。\n{targets}",
 		settingsTitle: "Feishu Lark CLI Sync",
 		settingsSectionGeneral: "常规",
 		settingsSectionContent: "内容",
@@ -446,6 +447,7 @@ const MESSAGES = {
 		noticeAutoSyncConfirmationTimedOut: "Content was submitted, but remote confirmation timed out: {path}\nCheck the Lark document shortly.",
 		errorNoDocumentToken: "lark-cli did not return a document token or URL.",
 		errorInvalidDefaultTarget: "Default upload target is invalid or inaccessible.\nCheck the Default target setting: {target}\nCause: {detail}",
+		errorConflictingFolderBindings: "Folder \"{path}\" has multiple Lark bindings. Confirm the destination and resolve the conflicting bindings before retrying.\n{targets}",
 		settingsTitle: "Feishu Lark CLI Sync",
 		settingsSectionGeneral: "General",
 		settingsSectionContent: "Content",
@@ -2932,7 +2934,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		for (let index = 0; index < segments.length; index += 1) {
 			const partialPath = segments.slice(0, index + 1).join("/");
 			const bindingKey = this.getFolderBindingKey(rootParent, partialPath);
-			const existingBinding = this.settings.folderBindings[bindingKey];
+			const existingBinding = this.findCachedFolderBinding(bindingKey, partialPath);
 
 			if (existingBinding?.token) {
 				const cachedParent: RemoteParent = {
@@ -2946,7 +2948,8 @@ exec "${nodePath}" "${scriptPath}" "$@"
 
 				// A deleted ancestor invalidates all cached descendants, but not siblings.
 				for (const key of Object.keys(this.settings.folderBindings)) {
-					if (key === bindingKey || key.startsWith(`${bindingKey}/`)) {
+					const stableKey = key.slice(key.indexOf("|"));
+					if (stableKey === bindingKey || stableKey.startsWith(`${bindingKey}/`)) {
 						delete this.settings.folderBindings[key];
 					}
 				}
@@ -3089,8 +3092,25 @@ exec "${nodePath}" "${scriptPath}" "$@"
 	}
 
 	private getFolderBindingKey(rootParent: RemoteParent, folderPath: string): string {
-		const target = this.settings.targetTokenOrUrl.trim() || "my_library";
-		return `${target}|${rootParent.kind}|${rootParent.token}|${this.normalizeLinkPath(folderPath)}`;
+		// Keep the legacy field layout so published-folder inference can read both formats.
+		return `|${rootParent.kind}|${rootParent.token}|${this.normalizeLinkPath(folderPath)}`;
+	}
+
+	private findCachedFolderBinding(bindingKey: string, folderPath: string): BoundLarkDocument | undefined {
+		const matches = new Map<string, BoundLarkDocument>();
+		for (const [key, binding] of Object.entries(this.settings.folderBindings)) {
+			if (key.slice(key.indexOf("|")) === bindingKey && binding.token) {
+				matches.set(binding.token, binding);
+			}
+		}
+		if (matches.size > 1) {
+			const targets = Array.from(matches.values(), (binding) => binding.url || binding.token);
+			throw new LocalizedSyncError(this.t("errorConflictingFolderBindings", {
+				path: folderPath,
+				targets: targets.join("\n")
+			}));
+		}
+		return matches.values().next().value;
 	}
 
 	private async resolveRemoteRootParent(): Promise<RemoteParent> {
